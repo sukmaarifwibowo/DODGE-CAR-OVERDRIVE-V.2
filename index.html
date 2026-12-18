@@ -1,0 +1,2018 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>DODGE CAR : OVERDRIVE</title>
+    <style>
+        /* Custom Font dari folder assets/ dengan fallback sistem */
+        @font-face {
+            font-family: 'GameFont';
+            src: url('assets/font.ttf') format('truetype');
+            font-weight: normal;
+            font-style: normal;
+            font-display: swap;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+
+        html, body {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: radial-gradient(circle at center, #111827 0%, #030712 100%);
+            font-family: 'GameFont', 'Segoe UI', Arial, sans-serif;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            touch-action: none;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100dvh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 4px;
+        }
+
+        canvas {
+            display: block;
+            background-color: #000;
+            box-shadow: 0 24px 64px rgba(0, 0, 0, 0.9), 0 0 0 2px rgba(255, 255, 255, 0.12);
+            border-radius: 10px;
+            touch-action: none;
+            cursor: default;
+        }
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+    </div>
+
+    <script>
+    (function () {
+        "use strict";
+
+        // ==========================================
+        // KONSTANTA (Persis main_2.cpp)
+        // ==========================================
+        const W = 800;
+        const H = 600;
+        let ROAD_L = 150;
+        let ROAD_R = 650;
+        let LANES = 4;
+        const MAX_STAGE = 15;
+        const MAX_PLAYER_LEVEL = 15;
+        const PLAYER_SIZE = { x: 36, y: 64 };
+        const HIGHSCORE_KEY = "dodge_car_overdrive_v2_highscore";
+        const FONT_FAMILY = "'GameFont', 'Segoe UI', Arial, sans-serif";
+
+        // ==========================================
+        // CANVAS & RESPONSIVE LETTERBOX SCALING
+        // ==========================================
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+
+        function resizeCanvas() {
+            const container = document.getElementById("game-container");
+            const availW = Math.max(100, container.clientWidth - 8);
+            const availH = Math.max(100, container.clientHeight - 8);
+            const scale = Math.min(availW / W, availH / H);
+            canvas.style.width = Math.floor(W * scale) + "px";
+            canvas.style.height = Math.floor(H * scale) + "px";
+        }
+        window.addEventListener("resize", resizeCanvas);
+        resizeCanvas();
+
+        function clientToCanvas(clientX, clientY) {
+            const rect = canvas.getBoundingClientRect();
+            return {
+                x: ((clientX - rect.left) / rect.width) * W,
+                y: ((clientY - rect.top) / rect.height) * H
+            };
+        }
+
+        // ==========================================
+        // RANDOM & MATH HELPERS
+        // ==========================================
+        function rf(a, b) { return a + Math.random() * (b - a); }
+        function ri(a, b) { return Math.floor(Math.random() * (b - a + 1)) + a; }
+        function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+        function rgba(c, alphaOverride) {
+            const a = (alphaOverride !== undefined ? alphaOverride : (c.a !== undefined ? c.a : 255)) / 255;
+            return `rgba(${c.r | 0}, ${c.g | 0}, ${c.b | 0}, ${clamp(a, 0, 1).toFixed(3)})`;
+        }
+
+        function shade(c, f) {
+            return {
+                r: clamp(c.r * f, 0, 255),
+                g: clamp(c.g * f, 0, 255),
+                b: clamp(c.b * f, 0, 255),
+                a: c.a !== undefined ? c.a : 255
+            };
+        }
+
+        // ==========================================
+        // PRELOAD 25 PNG SPRITES + FALLBACK PROSEDURAL
+        // ==========================================
+        const SCENERY_TEX = ["tree1", "tree2", "pine", "bush", "rock"];
+        const ENEMY_TEX = [
+            "sedan_red", "sedan_orange", "sedan_green", "sedan_white",
+            "sports_yellow", "sports_pink", "truck_purple", "truck_teal"
+        ];
+        const ALL_TEX_NAMES = [
+            "player", "grass", "asphalt", "glow", "smoke", "vignette", "headlight",
+            "lamp", "orb", "pu_shield", "pu_slow", "pu_bonus",
+            ...SCENERY_TEX, ...ENEMY_TEX
+        ];
+
+        const textures = {};
+        const texReady = {};
+
+        for (const name of ALL_TEX_NAMES) {
+            const img = new Image();
+            texReady[name] = false;
+            img.onload = () => {
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    textures[name] = img;
+                    texReady[name] = true;
+                }
+            };
+            img.onerror = () => {
+                texReady[name] = false;
+            };
+            img.src = `assets/gfx/${name}.png`;
+        }
+
+        // ==========================================
+        // AUDIO MANAGER (Web Audio API + HTMLAudio)
+        // ==========================================
+        class AudioManager {
+            constructor() {
+                this.ctx = null;
+                this.masterGain = null;
+                this.buffers = {};
+                this.engineSource = null;
+                this.engineGain = null;
+                this.engineRunning = false;
+                this.music = null;
+                this.musicLoaded = false;
+                this.muted = false;
+                this.unlocked = false;
+                this.sfxFiles = [
+                    "shield_get.ogg", "shield_break.ogg", "slowmo.ogg", "levelup.ogg", "death.ogg",
+                    "start.ogg", "crash.ogg", "engine.wav", "bonus.ogg", "clear.ogg", "select.ogg", "move.ogg",
+                    "glass.ogg", "near.ogg", "orb0.ogg", "orb1.ogg", "orb2.ogg",
+                    "debris0.ogg", "debris1.ogg", "debris2.ogg", "scrape0.ogg", "scrape1.ogg", "scrape2.ogg"
+                ];
+            }
+
+            init() {
+                if (this.unlocked) {
+                    if (this.ctx && this.ctx.state === "suspended") {
+                        this.ctx.resume().catch(() => {});
+                    }
+                    if (this.music && this.musicLoaded && this.music.paused && !this.muted) {
+                        this.music.play().catch(() => {});
+                    }
+                    return;
+                }
+                this.unlocked = true;
+
+                try {
+                    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                    if (AudioCtx) {
+                        this.ctx = new AudioCtx();
+                        this.masterGain = this.ctx.createGain();
+                        this.masterGain.gain.value = this.muted ? 0 : 1;
+                        this.masterGain.connect(this.ctx.destination);
+                        this.loadAllSfx();
+                    }
+                } catch (e) {
+                    // Abaikan jika Web Audio tidak tersedia
+                }
+
+                // Muat musik latar (music.mp3)
+                try {
+                    const m = new Audio("assets/sfx/music.mp3");
+                    m.loop = true;
+                    m.volume = this.muted ? 0 : 0.35;
+                    m.addEventListener("canplaythrough", () => {
+                        this.musicLoaded = true;
+                        if (!this.muted) m.play().catch(() => {});
+                    }, { once: true });
+                    m.addEventListener("error", () => {
+                        this.musicLoaded = false;
+                    }, { once: true });
+                    this.music = m;
+                    m.play().then(() => { this.musicLoaded = true; }).catch(() => {});
+                } catch (e) {}
+            }
+
+            loadAllSfx() {
+                if (!this.ctx) return;
+                for (const file of this.sfxFiles) {
+                    const key = file.substring(0, file.lastIndexOf("."));
+                    fetch(`assets/sfx/${file}`)
+                        .then(res => {
+                            if (!res.ok) throw new Error("missing");
+                            return res.arrayBuffer();
+                        })
+                        .then(arr => this.ctx.decodeAudioData(arr))
+                        .then(decoded => {
+                            this.buffers[key] = decoded;
+                        })
+                        .catch(() => {
+                            // Abaikan secara diam-diam jika file audio tidak ada di preview
+                        });
+                }
+            }
+
+            play(name, volume = 80, pitch = 1.0) {
+                if (this.muted || !this.ctx || !this.buffers[name]) return;
+                try {
+                    if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+                    const src = this.ctx.createBufferSource();
+                    src.buffer = this.buffers[name];
+                    src.playbackRate.value = clamp(pitch, 0.25, 4.0);
+                    const gain = this.ctx.createGain();
+                    gain.gain.value = clamp(volume / 100, 0, 1);
+                    src.connect(gain);
+                    gain.connect(this.masterGain);
+                    src.start(0);
+                } catch (e) {}
+            }
+
+            setEngine(on, pitch) {
+                if (!this.ctx || !this.buffers["engine"]) return;
+                if (!on || this.muted) {
+                    if (this.engineSource) {
+                        try { this.engineSource.stop(); } catch (e) {}
+                        this.engineSource = null;
+                        this.engineGain = null;
+                        this.engineRunning = false;
+                    }
+                    return;
+                }
+                try {
+                    if (!this.engineRunning) {
+                        const src = this.ctx.createBufferSource();
+                        src.buffer = this.buffers["engine"];
+                        src.loop = true;
+                        src.playbackRate.value = clamp(pitch, 0.3, 3.0);
+                        const gain = this.ctx.createGain();
+                        gain.gain.value = 0.22;
+                        src.connect(gain);
+                        gain.connect(this.masterGain);
+                        src.start(0);
+                        this.engineSource = src;
+                        this.engineGain = gain;
+                        this.engineRunning = true;
+                    } else if (this.engineSource) {
+                        this.engineSource.playbackRate.setTargetAtTime(clamp(pitch, 0.3, 3.0), this.ctx.currentTime, 0.04);
+                    }
+                } catch (e) {}
+            }
+
+            updateMusic(isPlaying, isPaused, isSlowMo) {
+                if (!this.music || !this.musicLoaded) return;
+                try {
+                    this.music.playbackRate = (isPlaying && isSlowMo) ? 0.8 : 1.0;
+                    this.music.volume = this.muted ? 0 : (isPaused ? 0.12 : 0.35);
+                } catch (e) {}
+            }
+
+            toggleMute() {
+                this.muted = !this.muted;
+                if (this.masterGain && this.ctx) {
+                    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 1, this.ctx.currentTime, 0.02);
+                }
+                if (this.muted) this.setEngine(false, 1);
+                if (this.music && this.musicLoaded) {
+                    this.music.volume = this.muted ? 0 : 0.35;
+                }
+            }
+        }
+
+        const audio = new AudioManager();
+
+        // ==========================================
+        // HELPER GAMBAR DASAR & FALLBACK PROSEDURAL
+        // ==========================================
+        function drawRect(cx, cy, w, h, fill, outline = null, th = 0) {
+            ctx.fillStyle = rgba(fill);
+            ctx.fillRect(cx - w / 2, cy - h / 2, w, h);
+            if (th > 0 && outline) {
+                ctx.strokeStyle = rgba(outline);
+                ctx.lineWidth = th;
+                ctx.strokeRect(cx - w / 2, cy - h / 2, w, h);
+            }
+        }
+
+        function drawCircle(cx, cy, rad, fill, outline = null, th = 0, pts = 30) {
+            ctx.beginPath();
+            if (pts >= 20) {
+                ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+            } else {
+                for (let i = 0; i < pts; i++) {
+                    const ang = (i / pts) * Math.PI * 2 - Math.PI / 2;
+                    const px = cx + Math.cos(ang) * rad;
+                    const py = cy + Math.sin(ang) * rad;
+                    if (i === 0) ctx.moveTo(px, py);
+                    else ctx.lineTo(px, py);
+                }
+                ctx.closePath();
+            }
+            ctx.fillStyle = rgba(fill);
+            ctx.fill();
+            if (th > 0 && outline) {
+                ctx.strokeStyle = rgba(outline);
+                ctx.lineWidth = th;
+                ctx.stroke();
+            }
+        }
+
+        function drawBar(x, y, w, h, ratio, col) {
+            ratio = clamp(ratio, 0, 1);
+            ctx.fillStyle = "rgba(0, 0, 0, 0.63)";
+            ctx.fillRect(x, y, w, h);
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.47)";
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x, y, w, h);
+            ctx.fillStyle = rgba(col);
+            ctx.fillRect(x, y, w * ratio, h);
+        }
+
+        function drawPanel(x, y, w, h, fill, line, r = 10) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.roundRect(x, y, w, h, r);
+            ctx.fillStyle = rgba(fill);
+            ctx.fill();
+            ctx.strokeStyle = rgba(line);
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        function drawText(str, x, y, size, col, bold = false, center = false) {
+            ctx.save();
+            ctx.font = `${bold ? "bold " : ""}${size}px ${FONT_FAMILY}`;
+            ctx.textAlign = center ? "center" : "left";
+            ctx.textBaseline = "top";
+            ctx.lineJoin = "round";
+            ctx.lineWidth = size >= 30 ? 5 : 3.5;
+            ctx.strokeStyle = "rgba(0, 0, 0, 0.86)";
+            ctx.strokeText(str, x, y);
+            ctx.fillStyle = rgba(col);
+            ctx.fillText(str, x, y);
+            ctx.restore();
+        }
+
+        function drawLines(str, cx, y, size, col, bold, lineH) {
+            const lines = str.split("\n");
+            let yy = y;
+            for (const line of lines) {
+                if (line.length > 0) drawText(line, cx, yy, size, col, bold, true);
+                yy += lineH;
+            }
+        }
+
+        // Gambar glow (pakai glow.png jika ada, atau radial gradient prosedural)
+        function drawGlow(cx, cy, rad, c) {
+            ctx.save();
+            ctx.globalCompositeOperation = "lighter";
+            const alpha = (c.a !== undefined ? c.a : 255) / 255;
+            if (texReady["glow"]) {
+                // Radial gradient tinting supaya warna glow akurat tanpa offscreen canvas berat
+                const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+                grad.addColorStop(0, `rgba(${c.r | 0}, ${c.g | 0}, ${c.b | 0}, ${(alpha * 0.85).toFixed(3)})`);
+                grad.addColorStop(0.45, `rgba(${c.r | 0}, ${c.g | 0}, ${c.b | 0}, ${(alpha * 0.35).toFixed(3)})`);
+                grad.addColorStop(1, `rgba(${c.r | 0}, ${c.g | 0}, ${c.b | 0}, 0)`);
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+                ctx.fill();
+            } else {
+                const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+                grad.addColorStop(0, `rgba(${c.r | 0}, ${c.g | 0}, ${c.b | 0}, ${(alpha * 0.8).toFixed(3)})`);
+                grad.addColorStop(0.5, `rgba(${c.r | 0}, ${c.g | 0}, ${c.b | 0}, ${(alpha * 0.3).toFixed(3)})`);
+                grad.addColorStop(1, `rgba(${c.r | 0}, ${c.g | 0}, ${c.b | 0}, 0)`);
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+
+        // Gambar sprite berpusat di (cx, cy) dengan rotasi & alpha
+        function drawSprite(name, cx, cy, w, h, alpha = 1, rotDeg = 0, additive = false) {
+            if (!texReady[name]) return false;
+            ctx.save();
+            ctx.translate(cx, cy);
+            if (rotDeg !== 0) ctx.rotate((rotDeg * Math.PI) / 180);
+            if (additive) ctx.globalCompositeOperation = "lighter";
+            ctx.globalAlpha = clamp(alpha, 0, 1);
+            ctx.drawImage(textures[name], -w / 2, -h / 2, w, h);
+            ctx.restore();
+            return true;
+        }
+
+        // Tekstur berulang yang bergulir ke bawah (atau fallback rumput/aspal prosedural)
+        function drawTiled(name, x, w, offset) {
+            if (w <= 0) return;
+            if (texReady[name]) {
+                const img = textures[name];
+                const tw = img.naturalWidth || 256;
+                const th = img.naturalHeight || 256;
+                const yOff = ((offset % th) + th) % th;
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(x, 0, w, H);
+                ctx.clip();
+                for (let tx = x - (x % tw); tx < x + w; tx += tw) {
+                    for (let ty = yOff - th; ty < H + th; ty += th) {
+                        ctx.drawImage(img, tx, ty, tw, th);
+                    }
+                }
+                ctx.restore();
+            } else {
+                // Fallback prosedural yang bersih
+                if (name === "grass") {
+                    const off = ((offset % 160) + 160) % 160;
+                    for (let k = -2; k < 9; k++) {
+                        const y = k * 80 + off;
+                        ctx.fillStyle = (k & 1) ? "rgb(26, 70, 36)" : "rgb(31, 78, 41)";
+                        ctx.fillRect(x, y, w, 80);
+                    }
+                } else {
+                    ctx.fillStyle = "rgb(56, 58, 66)";
+                    ctx.fillRect(x, 0, w, H);
+                }
+            }
+        }
+
+        // Fallback mobil prosedural (jika sprite PNG belum ada)
+        function drawProceduralCar(cx, cy, w, h, body, style, up, alpha = 1, tiltDeg = 0) {
+            ctx.save();
+            ctx.translate(cx, cy);
+            if (tiltDeg !== 0) ctx.rotate((tiltDeg * Math.PI) / 180);
+            ctx.globalAlpha = clamp(alpha, 0, 1);
+
+            const d = up ? -1 : 1;
+            const dark = shade(body, 0.55);
+            const light = shade(body, 1.3);
+            const glass = { r: 25, g: 40, b: 65, a: 255 };
+
+            // Bayangan
+            drawRect(5, 7, w, h, { r: 0, g: 0, b: 0, a: 90 });
+
+            // Roda
+            for (let sx = -1; sx <= 1; sx += 2) {
+                for (let sy = -1; sy <= 1; sy += 2) {
+                    drawRect(sx * w * 0.48, sy * h * 0.27, w * 0.2, h * 0.2, { r: 15, g: 15, b: 15, a: 255 });
+                }
+            }
+
+            if (style === "Truck") {
+                drawRect(0, -d * h * 0.14, w * 0.92, h * 0.70, shade(body, 0.8), dark, 2);
+                drawRect(0, -d * h * 0.14, w * 0.12, h * 0.60, body);
+                drawRect(0, d * h * 0.24, w * 0.5, h * 0.08, { r: 30, g: 30, b: 30, a: 255 });
+                drawRect(0, d * h * 0.38, w * 0.86, h * 0.22, body, dark, 2);
+                drawRect(0, d * h * 0.42, w * 0.7, h * 0.08, glass);
+                for (let sx = -1; sx <= 1; sx += 2) {
+                    drawRect(sx * w * 0.32, d * (h * 0.49 - 2), w * 0.16, 4, { r: 255, g: 255, b: 200, a: 255 });
+                    drawRect(sx * w * 0.32, -d * (h * 0.49 - 2), w * 0.16, 3, { r: 255, g: 40, b: 40, a: 255 });
+                }
+                ctx.restore();
+                return;
+            }
+
+            drawRect(0, 0, w * 0.88, h, body, dark, 2);
+            drawRect(0, d * h * 0.5, w * 0.6, h * 0.06, dark);
+            drawRect(0, -d * h * 0.5, w * 0.6, h * 0.06, dark);
+            drawRect(0, 0, w * 0.14, h * 0.92, light);
+            drawRect(0, -d * h * 0.02, w * 0.64, h * 0.36, shade(body, 0.75));
+            drawRect(0, d * h * 0.12, w * 0.58, h * 0.14, glass);
+            drawRect(0, -d * h * 0.17, w * 0.56, h * 0.09, glass);
+            for (let sx = -1; sx <= 1; sx += 2) {
+                drawRect(sx * w * 0.3, d * (h * 0.5 - 3), w * 0.18, 4, { r: 255, g: 255, b: 200, a: 255 });
+                drawRect(sx * w * 0.3, -d * (h * 0.5 - 2), w * 0.18, 3, { r: 255, g: 40, b: 40, a: 255 });
+            }
+            if (style === "Sports") {
+                drawRect(0, -d * (h * 0.5 - 4), w * 1.0, h * 0.07, dark);
+            }
+            ctx.restore();
+        }
+
+        function drawCar(texName, pos, h, up, alpha = 1, tilt = 0, fallbackColor = { r: 0, g: 160, b: 255, a: 255 }, fallbackStyle = "Sports", fallbackW = 36) {
+            if (texReady[texName]) {
+                const img = textures[texName];
+                const sh = h * 1.1;
+                const sw = sh * (img.naturalWidth / img.naturalHeight);
+                const rot = (up ? 0 : 180) + tilt;
+                // Bayangan
+                ctx.save();
+                ctx.translate(pos.x + 5, pos.y + 7);
+                ctx.rotate((rot * Math.PI) / 180);
+                ctx.globalAlpha = clamp(alpha * 0.33, 0, 1);
+                ctx.filter = "brightness(0)";
+                ctx.drawImage(img, -sw / 2, -sh / 2, sw, sh);
+                ctx.restore();
+                // Sprite utama
+                drawSprite(texName, pos.x, pos.y, sw, sh, alpha, rot, false);
+            } else {
+                drawProceduralCar(pos.x, pos.y, fallbackW, h, fallbackColor, fallbackStyle, up, alpha, tilt);
+            }
+        }
+
+        function drawHeadlight(cx, cy, w, h, alpha, rotDeg) {
+            if (texReady["headlight"]) {
+                drawSprite("headlight", cx, cy, w, h, alpha, rotDeg, true);
+            } else {
+                ctx.save();
+                ctx.translate(cx, cy);
+                ctx.rotate((rotDeg * Math.PI) / 180);
+                ctx.globalCompositeOperation = "lighter";
+                const grad = ctx.createLinearGradient(0, h / 2, 0, -h / 2);
+                grad.addColorStop(0, `rgba(255, 255, 220, ${(alpha * 0.45).toFixed(3)})`);
+                grad.addColorStop(1, "rgba(255, 255, 220, 0)");
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.moveTo(-w * 0.14, h / 2);
+                ctx.lineTo(w * 0.14, h / 2);
+                ctx.lineTo(w * 0.48, -h / 2);
+                ctx.lineTo(-w * 0.48, -h / 2);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+
+        function drawPowerUp(p) {
+            const pulse = 1 + 0.1 * Math.sin(p.t * 6);
+            const base = p.type === "Shield" ? { r: 0, g: 220, b: 255, a: 255 }
+                       : p.type === "SlowMo" ? { r: 80, g: 255, b: 80, a: 255 }
+                       : { r: 255, g: 190, b: 40, a: 255 };
+            const texName = p.type === "Shield" ? "pu_shield"
+                          : p.type === "SlowMo" ? "pu_slow" : "pu_bonus";
+            drawGlow(p.pos.x, p.pos.y, 34 * pulse, base);
+            if (!drawSprite(texName, p.pos.x, p.pos.y, 36 * pulse, 36 * pulse)) {
+                drawCircle(p.pos.x, p.pos.y, 15 * pulse, { r: 20, g: 20, b: 35, a: 255 }, base, 3);
+                if (p.type === "Shield") {
+                    drawCircle(p.pos.x, p.pos.y, 8 * pulse, base, null, 0, 4);
+                } else if (p.type === "SlowMo") {
+                    drawRect(p.pos.x, p.pos.y - 3, 2, 9, { r: 255, g: 255, b: 255, a: 255 });
+                    drawRect(p.pos.x + 3, p.pos.y, 7, 2, { r: 255, g: 255, b: 255, a: 255 });
+                } else {
+                    drawText("★", p.pos.x, p.pos.y - 10, 18, base, true, true);
+                }
+            }
+        }
+
+        function drawOrb(o) {
+            const pulse = 1 + 0.15 * Math.sin(o.phase);
+            drawGlow(o.pos.x, o.pos.y, 17 * pulse, { r: 255, g: 190, b: 0, a: 180 });
+            const w = 19 * Math.abs(Math.cos(o.phase * 0.4)) + 4;
+            if (!drawSprite("orb", o.pos.x, o.pos.y, w, 21)) {
+                drawCircle(o.pos.x, o.pos.y, 7, { r: 255, g: 215, b: 0, a: 255 }, { r: 220, g: 140, b: 0, a: 255 }, 2);
+                drawCircle(o.pos.x, o.pos.y, 3, { r: 255, g: 250, b: 190, a: 255 });
+            }
+        }
+
+        function drawScenery(s) {
+            const texName = SCENERY_TEX[s.kind];
+            if (!drawSprite(texName, s.x, s.y, s.r * 3.2, s.r * 3.2)) {
+                if (s.kind <= 2) {
+                    drawCircle(s.x + 4, s.y + 5, s.r, { r: 0, g: 0, b: 0, a: 80 });
+                    drawCircle(s.x, s.y, s.r, s.kind === 2 ? { r: 14, g: 70, b: 42, a: 255 } : { r: 18, g: 85, b: 40, a: 255 });
+                    drawCircle(s.x - 2, s.y - 2, s.r * 0.6, { r: 35, g: 130, b: 60, a: 255 });
+                } else if (s.kind === 3) {
+                    drawCircle(s.x, s.y, s.r * 0.7, { r: 40, g: 105, b: 45, a: 255 });
+                    drawCircle(s.x + s.r * 0.5, s.y + 3, s.r * 0.5, { r: 50, g: 125, b: 55, a: 255 });
+                } else {
+                    drawCircle(s.x, s.y, s.r * 0.55, { r: 110, g: 110, b: 115, a: 255 }, { r: 70, g: 70, b: 75, a: 255 }, 2, 7);
+                }
+            }
+        }
+
+        function drawLamp(x, y, rotDeg) {
+            if (!drawSprite("lamp", x, y, 56, 56, 1, rotDeg)) {
+                ctx.save();
+                ctx.translate(x, y);
+                ctx.rotate((rotDeg * Math.PI) / 180);
+                drawRect(6, 0, 22, 4, { r: 130, g: 135, b: 145, a: 255 });
+                drawCircle(-4, 0, 5, { r: 80, g: 85, b: 95, a: 255 });
+                drawCircle(16, 0, 4, { r: 255, g: 240, b: 190, a: 255 });
+                ctx.restore();
+            }
+        }
+
+        function drawVignette() {
+            if (!drawSprite("vignette", W / 2, H / 2, W + 40, H + 40)) {
+                const grad = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, W * 0.65);
+                grad.addColorStop(0, "rgba(0, 0, 0, 0)");
+                grad.addColorStop(1, "rgba(0, 0, 0, 0.45)");
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, W, H);
+            }
+        }
+
+        // ==========================================
+        // HIGH SCORE (localStorage)
+        // ==========================================
+        let highScore = 0;
+        try {
+            const saved = localStorage.getItem(HIGHSCORE_KEY);
+            if (saved) highScore = parseInt(saved, 10) || 0;
+        } catch (e) {}
+
+        function commitScore(score) {
+            if (score > highScore) {
+                highScore = score;
+                try { localStorage.setItem(HIGHSCORE_KEY, String(highScore)); } catch (e) {}
+            }
+        }
+
+        // ==========================================
+        // STATE GAME
+        // ==========================================
+        let state = "Menu"; // Menu, LevelSelect, Playing, Paused, LevelUp, StageCleared, GameOver, Victory
+        let prevState = state;
+        let menuSel = 0;
+        let prevSel = 0;
+
+        // Player
+        let playerPos = { x: W / 2, y: H - 90 };
+        let playerVel = { x: 0, y: 0 };
+        let playerScale = 1;
+        let playerAlive = true;
+        let hasShield = false;
+        let invuln = 0;
+
+        // Stat (di-reset tiap stage)
+        let acceleration = 2500;
+        const drag = 8;
+        let magnetRadius = 80;
+        let expMultiplier = 1;
+        let enemySpeedMultiplier = 1;
+        let slowMoBaseDuration = 4;
+        let powerUpSpawnRate = 7;
+
+        // Stage
+        let currentStage = 1;
+        let stageTargetScore = 500;
+        let stageScore = 0;
+        let bonusScore = 0;
+        let totalScore = 0;
+        let stageTime = 0;
+
+        // Level (Power)
+        let level = 1;
+        let currentExp = 0;
+        let expToNextLevel = 5;
+
+        // Timers
+        let spawnTimer = 0;
+        let powerTimer = 0;
+        let slowMoTimer = 0;
+        let screenShakeTimer = 0;
+        let levelUpIndicatorTimer = 0;
+        let roadOffset = 0;
+        let globalTime = 0;
+
+        let enemies = [];
+        let powerUps = [];
+        let particles = [];
+        let expOrbs = [];
+        let scenery = [];
+        let floatTexts = [];
+
+        let combo = 0;
+        let comboTimer = 0;
+        let scrapeCooldown = 0;
+        let smokeTimer = 0;
+
+        function sceneX(left) {
+            return left ? rf(12, Math.max(14, ROAD_L - 28))
+                        : rf(Math.min(W - 14, ROAD_R + 28), W - 12);
+        }
+
+        function rebuildScenery() {
+            scenery = [];
+            for (let i = 0; i < 18; i++) {
+                scenery.push({
+                    x: sceneX(i % 2 === 0),
+                    y: rf(-40, H),
+                    r: rf(12, 22),
+                    kind: ri(0, 4)
+                });
+            }
+        }
+
+        // Level 1 = jalan sempit (380 px), level 15 = jalan lebar (660 px)
+        function applyRoad(lvl) {
+            const width = 380 + (lvl - 1) * 20;
+            ROAD_L = (W - width) / 2;
+            ROAD_R = ROAD_L + width;
+            LANES = Math.max(3, Math.round(width / 120));
+            rebuildScenery();
+        }
+        applyRoad(1);
+
+        const allUpgrades = [
+            { type: "MoveSpeed",      title: "TURBO ENGINE",  desc: "Mobil lebih responsif\ndan cepat" },
+            { type: "MagnetRadius",   title: "MAGNET EXP",    desc: "Jangkauan tarik\norb EXP lebih luas" },
+            { type: "SmallerSize",    title: "COMPACT BODY",  desc: "Ukuran mobil lebih\nkecil (lebih gesit)" },
+            { type: "ExpBonus",       title: "EXP BOOST",     desc: "Bonus EXP +50%" },
+            { type: "EnemySlow",      title: "ROAD CONTROL",  desc: "Mobil lawan 12%\nlebih lambat" },
+            { type: "SlowMoDuration", title: "TIME WARP",     desc: "Durasi Slow-Mo\n+2 detik" },
+            { type: "PowerUpRate",    title: "ITEM RADAR",    desc: "Item lebih sering\nmuncul" }
+        ];
+        let currentLevelUpOptions = [];
+
+        function hitbox(pos, size, sx, sy) {
+            const hw = (size.x * sx) / 2;
+            const hh = (size.y * sy) / 2;
+            return { x: pos.x - hw, y: pos.y - hh, w: size.x * sx, h: size.y * sy };
+        }
+
+        function overlap(a, b) {
+            return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        }
+
+        function createExplosion(pos, color, count) {
+            for (let i = 0; i < count; i++) {
+                if (particles.length > 900) break;
+                const angle = rf(0, Math.PI * 2);
+                const speed = rf(50, 300);
+                const life = rf(0.4, 0.9);
+                particles.push({
+                    pos: { x: pos.x, y: pos.y },
+                    vel: { x: Math.cos(angle) * speed, y: Math.sin(angle) * speed },
+                    life: life,
+                    maxLife: life,
+                    size: rf(4, 8),
+                    color: { r: color.r, g: color.g, b: color.b, a: 255 },
+                    smoke: false
+                });
+            }
+        }
+
+        function initStage(stageNum) {
+            currentStage = stageNum;
+            stageTargetScore = 300 + currentStage * 100;
+            menuSel = currentStage - 1;
+            applyRoad(currentStage);
+            stageScore = 0;
+            bonusScore = 0;
+            stageTime = 0;
+
+            level = 1;
+            currentExp = 0;
+            expToNextLevel = 5;
+
+            acceleration = 2500;
+            magnetRadius = 80;
+            expMultiplier = 1;
+            enemySpeedMultiplier = 1;
+            slowMoBaseDuration = 4;
+            powerUpSpawnRate = 8 - (currentStage - 1) * 0.35;
+
+            playerPos = { x: W / 2, y: H - 90 };
+            playerVel = { x: 0, y: 0 };
+            playerScale = 1;
+            playerAlive = true;
+            hasShield = false;
+            invuln = 0;
+
+            enemies = [];
+            powerUps = [];
+            particles = [];
+            expOrbs = [];
+            floatTexts = [];
+            slowMoTimer = 0;
+            screenShakeTimer = 0;
+            levelUpIndicatorTimer = 0;
+            spawnTimer = 0;
+            powerTimer = 0;
+            combo = 0;
+            comboTimer = 0;
+            scrapeCooldown = 0;
+            smokeTimer = 0;
+        }
+
+        function resetFullGame(lvl = 1) {
+            totalScore = 0;
+            initStage(lvl);
+        }
+
+        function isEligible(type) {
+            switch (type) {
+                case "SmallerSize":  return playerScale > 0.6;
+                case "EnemySlow":    return enemySpeedMultiplier > 0.5;
+                case "PowerUpRate":  return powerUpSpawnRate > 1.55;
+                case "MagnetRadius": return magnetRadius < 300;
+                default: return true;
+            }
+        }
+
+        function rollUpgrades() {
+            let pool = allUpgrades.filter(u => isEligible(u.type));
+            if (pool.length < 3) pool = allUpgrades.slice();
+            for (let i = pool.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [pool[i], pool[j]] = [pool[j], pool[i]];
+            }
+            currentLevelUpOptions = pool.slice(0, 3);
+        }
+
+        function applyUpgrade(type) {
+            switch (type) {
+                case "MoveSpeed":      acceleration += 500; break;
+                case "MagnetRadius":   magnetRadius += 35; break;
+                case "SmallerSize":    playerScale *= 0.85; break;
+                case "ExpBonus":       expMultiplier += 0.5; break;
+                case "EnemySlow":      enemySpeedMultiplier *= 0.88; break;
+                case "SlowMoDuration": slowMoBaseDuration += 2; break;
+                case "PowerUpRate":    powerUpSpawnRate = Math.max(1.5, powerUpSpawnRate - 0.8); break;
+            }
+        }
+
+        function selectUpgrade(idx) {
+            if (idx >= 0 && idx < currentLevelUpOptions.length) {
+                applyUpgrade(currentLevelUpOptions[idx].type);
+                audio.play("select", 90);
+                levelUpIndicatorTimer = 2.5;
+                playerVel = { x: 0, y: 0 };
+                state = "Playing";
+            }
+        }
+
+        function spawnEnemy(df) {
+            const roll = ri(0, 99);
+            let type, size, color, speed, skin;
+            if (roll < 60) {
+                type = "Normal";
+                size = { x: 38, y: 68 };
+                const palette = [
+                    { r: 225, g: 55, b: 55, a: 255 },
+                    { r: 235, g: 120, b: 40, a: 255 },
+                    { r: 70, g: 190, b: 120, a: 255 },
+                    { r: 215, g: 220, b: 230, a: 255 }
+                ];
+                skin = ri(0, 3);
+                color = palette[skin];
+                speed = (220 + ri(0, 100)) * df;
+            } else if (roll < 85) {
+                type = "Fast";
+                size = { x: 30, y: 58 };
+                skin = ri(4, 5);
+                color = skin === 4 ? { r: 255, g: 215, b: 0, a: 255 } : { r: 235, g: 50, b: 150, a: 255 };
+                speed = (400 + ri(0, 150)) * df;
+            } else {
+                type = "Heavy";
+                size = { x: 54, y: 100 };
+                skin = ri(6, 7);
+                color = skin === 6 ? { r: 150, g: 60, b: 200, a: 255 } : { r: 20, g: 160, b: 170, a: 255 };
+                speed = (130 + ri(0, 50)) * df;
+            }
+
+            const half = size.x / 2;
+            let x = 0;
+            let ok = false;
+            for (let tries = 0; tries < 8 && !ok; tries++) {
+                x = rf(ROAD_L + half + 8, ROAD_R - half - 8);
+                ok = true;
+                for (const o of enemies) {
+                    if (o.pos.y < 160 && Math.abs(o.pos.x - x) < (o.size.x + size.x) / 2 + 56) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (!ok) return;
+            enemies.push({
+                pos: { x, y: -size.y },
+                size,
+                speed,
+                type,
+                color,
+                skin,
+                dropped: false,
+                nearDone: false
+            });
+        }
+
+        // Posisi kartu pilih level (5 kolom x 3 baris)
+        function cardRect(i) {
+            const col = i % 5;
+            const row = Math.floor(i / 5);
+            return { x: 45 + col * 145, y: 140 + row * 105, w: 130, h: 95 };
+        }
+
+        function inRect(pt, r) {
+            return pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h;
+        }
+
+        // ==========================================
+        // INPUT KEYBOARD, MOUSE & TOUCH
+        // ==========================================
+        const keys = {};
+        let hoverPos = { x: -1, y: -1 };
+        let uiButtons = [];
+
+        // Touch drag relatif dengan target virtual agar momentum & tilt terasa mulus
+        let activePointerId = null;
+        let lastPointerPos = null;
+        let touchTarget = null;
+
+        function drawButton(x, y, w, h, label, bgCol, borderCol, textCol, fontSize = 18) {
+            const rect = { x, y, w, h };
+            const isHover = inRect(hoverPos, rect);
+            ctx.save();
+            ctx.beginPath();
+            ctx.roundRect(x, y, w, h, 10);
+            ctx.fillStyle = isHover ? rgba(shade(bgCol, 1.25)) : rgba(bgCol);
+            ctx.fill();
+            ctx.strokeStyle = rgba(borderCol);
+            ctx.lineWidth = isHover ? 3 : 2;
+            ctx.stroke();
+            ctx.restore();
+            drawText(label, x + w / 2, y + (h - fontSize) / 2 - 1, fontSize, textCol, true, true);
+            return rect;
+        }
+
+        window.addEventListener("keydown", (e) => {
+            audio.init();
+            const code = e.code;
+            if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(code)) {
+                e.preventDefault();
+            }
+            keys[code] = true;
+            if (e.repeat) return;
+
+            if (code === "KeyM" && state !== "GameOver") {
+                audio.toggleMute();
+                return;
+            }
+
+            const confirm = code === "Space" || code === "Enter";
+
+            switch (state) {
+                case "Menu":
+                    if (confirm) {
+                        menuSel = 0;
+                        applyRoad(1);
+                        state = "LevelSelect";
+                    }
+                    break;
+
+                case "LevelSelect": {
+                    const old = menuSel;
+                    if (code === "ArrowLeft" || code === "KeyA") menuSel = Math.max(0, menuSel - 1);
+                    else if (code === "ArrowRight" || code === "KeyD") menuSel = Math.min(MAX_STAGE - 1, menuSel + 1);
+                    else if (code === "ArrowUp" || code === "KeyW") { if (menuSel - 5 >= 0) menuSel -= 5; }
+                    else if (code === "ArrowDown" || code === "KeyS") { if (menuSel + 5 < MAX_STAGE) menuSel += 5; }
+                    else if (confirm) { resetFullGame(menuSel + 1); state = "Playing"; }
+                    else if (code === "Escape") { state = "Menu"; }
+                    if (menuSel !== old) applyRoad(menuSel + 1);
+                    break;
+                }
+
+                case "Playing":
+                    if (code === "KeyP" || code === "Escape") {
+                        state = "Paused";
+                        playerVel = { x: 0, y: 0 };
+                        touchTarget = null;
+                    }
+                    break;
+
+                case "Paused":
+                    if (code === "KeyP" || code === "Escape" || confirm) {
+                        state = "Playing";
+                    } else if (code === "KeyQ") {
+                        menuSel = currentStage - 1;
+                        applyRoad(currentStage);
+                        state = "LevelSelect";
+                    }
+                    break;
+
+                case "LevelUp":
+                    if (code === "Digit1" || code === "Numpad1") selectUpgrade(0);
+                    else if (code === "Digit2" || code === "Numpad2") selectUpgrade(1);
+                    else if (code === "Digit3" || code === "Numpad3") selectUpgrade(2);
+                    break;
+
+                case "StageCleared":
+                    if (confirm) {
+                        initStage(currentStage + 1);
+                        state = "Playing";
+                    } else if (code === "KeyL") {
+                        menuSel = Math.min(MAX_STAGE - 1, currentStage);
+                        applyRoad(menuSel + 1);
+                        state = "LevelSelect";
+                    }
+                    break;
+
+                case "GameOver":
+                    if (code === "KeyR" || confirm) { resetFullGame(currentStage); state = "Playing"; }
+                    else if (code === "KeyL") { menuSel = currentStage - 1; applyRoad(currentStage); state = "LevelSelect"; }
+                    else if (code === "KeyM" || code === "Escape") { resetFullGame(1); state = "Menu"; }
+                    break;
+
+                case "Victory":
+                    if (code === "KeyR" || confirm || code === "Escape") {
+                        resetFullGame(1);
+                        state = "Menu";
+                    }
+                    break;
+            }
+        });
+
+        window.addEventListener("keyup", (e) => {
+            keys[e.code] = false;
+        });
+
+        window.addEventListener("blur", () => {
+            for (const k in keys) keys[k] = false;
+            activePointerId = null;
+            touchTarget = null;
+            if (state === "Playing") {
+                state = "Paused";
+                playerVel = { x: 0, y: 0 };
+            }
+        });
+
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden && state === "Playing") {
+                state = "Paused";
+                playerVel = { x: 0, y: 0 };
+                activePointerId = null;
+                touchTarget = null;
+            }
+        });
+
+        canvas.addEventListener("pointerdown", (e) => {
+            e.preventDefault();
+            audio.init();
+            const pt = clientToCanvas(e.clientX, e.clientY);
+            hoverPos = pt;
+
+            // Cek tombol UI terlebih dahulu
+            for (const btn of uiButtons) {
+                if (inRect(pt, btn.rect)) {
+                    btn.action();
+                    return;
+                }
+            }
+
+            // Tap di mana saja pada layar Menu -> Pilih Level
+            if (state === "Menu") {
+                menuSel = 0;
+                applyRoad(1);
+                state = "LevelSelect";
+                return;
+            }
+
+            // Mulai drag relatif saat bermain
+            if (state === "Playing") {
+                activePointerId = e.pointerId;
+                lastPointerPos = pt;
+                touchTarget = { x: playerPos.x, y: playerPos.y };
+                try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+            }
+        });
+
+        canvas.addEventListener("pointermove", (e) => {
+            const pt = clientToCanvas(e.clientX, e.clientY);
+            hoverPos = pt;
+
+            // Hover kartu di LevelSelect mengubah pilihan + tema jalan secara real-time
+            if (state === "LevelSelect" && e.pointerType === "mouse") {
+                for (let i = 0; i < MAX_STAGE; i++) {
+                    if (inRect(pt, cardRect(i))) {
+                        if (menuSel !== i) {
+                            menuSel = i;
+                            applyRoad(menuSel + 1);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            let overBtn = false;
+            for (const btn of uiButtons) {
+                if (inRect(pt, btn.rect)) { overBtn = true; break; }
+            }
+            canvas.style.cursor = overBtn || state === "Menu" ? "pointer" : "default";
+
+            if (state === "Playing" && activePointerId === e.pointerId && lastPointerPos && touchTarget) {
+                const dx = pt.x - lastPointerPos.x;
+                const dy = pt.y - lastPointerPos.y;
+                const sens = 1.18;
+                const halfW = (PLAYER_SIZE.x * playerScale) / 2 + 6;
+                const halfH = (PLAYER_SIZE.y * playerScale) / 2;
+                touchTarget.x = clamp(touchTarget.x + dx * sens, ROAD_L + halfW, ROAD_R - halfW);
+                touchTarget.y = clamp(touchTarget.y + dy * sens, 260 + halfH, H - 20 - halfH);
+                lastPointerPos = pt;
+            }
+        });
+
+        function endPointer(e) {
+            if (activePointerId === e.pointerId) {
+                activePointerId = null;
+                lastPointerPos = null;
+                touchTarget = null;
+            }
+        }
+        canvas.addEventListener("pointerup", endPointer);
+        canvas.addEventListener("pointercancel", endPointer);
+
+        // ==========================================
+        // UPDATE LOOP
+        // ==========================================
+        function update(deltaTime) {
+            globalTime += deltaTime;
+
+            const slowMoMult = slowMoTimer > 0 ? 0.4 : 1;
+            let roadSpeed = 0;
+            if (state === "Playing") roadSpeed = (380 + currentStage * 40) * slowMoMult;
+            else if (state === "Menu" || state === "LevelSelect") roadSpeed = 260;
+
+            roadOffset += roadSpeed * deltaTime;
+            for (const s of scenery) {
+                s.y += roadSpeed * deltaTime;
+                if (s.y > H + 40) {
+                    const left = s.x < W / 2;
+                    s.y = -40 - rf(0, 80);
+                    s.x = sceneX(left);
+                    s.r = rf(12, 22);
+                    s.kind = ri(0, 4);
+                }
+            }
+
+            if (state === "Playing") {
+                stageTime += deltaTime;
+                stageScore = Math.floor(stageTime * 10) + bonusScore;
+
+                if (slowMoTimer > 0) slowMoTimer -= deltaTime;
+                if (levelUpIndicatorTimer > 0) levelUpIndicatorTimer -= deltaTime;
+                if (invuln > 0) invuln -= deltaTime;
+
+                // 1. Gerak Player (Keyboard 4-arah + Touch Drag Virtual Target)
+                let ix = 0, iy = 0;
+                if (keys["ArrowLeft"] || keys["KeyA"]) ix -= 1;
+                if (keys["ArrowRight"] || keys["KeyD"]) ix += 1;
+                if (keys["ArrowUp"] || keys["KeyW"]) iy -= 1;
+                if (keys["ArrowDown"] || keys["KeyS"]) iy += 1;
+
+                if (ix !== 0 || iy !== 0) {
+                    if (ix !== 0 && iy !== 0) { ix *= 0.7071; iy *= 0.7071; }
+                    playerVel.x += ix * acceleration * deltaTime;
+                    playerVel.y += iy * acceleration * deltaTime;
+                    const damp = Math.exp(-drag * deltaTime);
+                    playerVel.x *= damp;
+                    playerVel.y *= damp;
+                } else if (touchTarget) {
+                    // Kejar posisi target jari dengan kecepatan halus agar tilt & momentum tetap natural
+                    const followGain = 16 + (acceleration - 2500) * 0.002;
+                    playerVel.x = (touchTarget.x - playerPos.x) * followGain;
+                    playerVel.y = (touchTarget.y - playerPos.y) * followGain;
+                } else {
+                    const damp = Math.exp(-drag * deltaTime);
+                    playerVel.x *= damp;
+                    playerVel.y *= damp;
+                }
+
+                playerPos.x += playerVel.x * deltaTime;
+                playerPos.y += playerVel.y * deltaTime;
+
+                const halfW = (PLAYER_SIZE.x * playerScale) / 2 + 6;
+                const halfH = (PLAYER_SIZE.y * playerScale) / 2;
+                const minX = ROAD_L + halfW, maxX = ROAD_R - halfW;
+                const minY = 260 + halfH, maxY = H - 20 - halfH;
+
+                // Gesek pagar: percikan + suara
+                scrapeCooldown -= deltaTime;
+                const scrape = (edgeX) => {
+                    if (Math.abs(playerVel.x) > 90 && scrapeCooldown <= 0) {
+                        scrapeCooldown = 0.35;
+                        audio.play("scrape" + ri(0, 2), 45);
+                        createExplosion({ x: edgeX, y: playerPos.y }, { r: 255, g: 200, b: 80, a: 255 }, 8);
+                    }
+                };
+
+                if (playerPos.x < minX) { scrape(ROAD_L); playerPos.x = minX; playerVel.x = 0; }
+                if (playerPos.x > maxX) { scrape(ROAD_R); playerPos.x = maxX; playerVel.x = 0; }
+                if (playerPos.y < minY) { playerPos.y = minY; playerVel.y = 0; }
+                if (playerPos.y > maxY) { playerPos.y = maxY; playerVel.y = 0; }
+
+                // Api knalpot
+                if (particles.length < 900) {
+                    for (let i = 0; i < 2; i++) {
+                        const side = i === 0 ? -1 : 1;
+                        const life = rf(0.15, 0.3);
+                        particles.push({
+                            pos: { x: playerPos.x + side * 8 * playerScale, y: playerPos.y + halfH },
+                            vel: { x: rf(-20, 20), y: rf(120, 220) },
+                            life, maxLife: life,
+                            size: rf(3, 5),
+                            color: ri(0, 1) === 0
+                                ? { r: 255, g: 160, b: 30, a: 255 }
+                                : { r: 255, g: 230, b: 90, a: 255 },
+                            smoke: false
+                        });
+                    }
+                }
+
+                // 2. Spawn Musuh
+                const df = 1 + (currentStage - 1) * 0.06;
+                const spawnInterval = Math.max(0.2, 0.95 - (currentStage - 1) * 0.05);
+                spawnTimer += deltaTime;
+                if (spawnTimer >= spawnInterval) {
+                    spawnTimer = 0;
+                    let batch = 1;
+                    if (currentStage >= 5 && ri(0, 99) < 25 + currentStage * 2) batch++;
+                    if (currentStage >= 10 && ri(0, 99) < 20 + (currentStage - 10) * 5) batch++;
+                    for (let b = 0; b < batch; b++) spawnEnemy(df);
+                }
+
+                // 3. Spawn Power-Up
+                powerTimer += deltaTime;
+                if (powerTimer >= powerUpSpawnRate) {
+                    powerTimer = 0;
+                    const items = 1 + (currentStage >= 6 ? 1 : 0) + (currentStage >= 11 ? 1 : 0);
+                    for (let n = 0; n < items; n++) {
+                        if (ri(0, 99) < 60 + currentStage * 2) {
+                            const r = ri(0, 99);
+                            const type = r < 30 ? "Shield" : (r < 55 ? "SlowMo" : "Bonus");
+                            powerUps.push({
+                                type,
+                                speed: 170,
+                                pos: { x: rf(ROAD_L + 30, ROAD_R - 30), y: -20 - n * 70 },
+                                t: 0
+                            });
+                        }
+                    }
+                }
+
+                // 4. Musuh, Near-Miss & Tabrakan
+                const playerBox = hitbox(
+                    playerPos,
+                    { x: PLAYER_SIZE.x * playerScale, y: PLAYER_SIZE.y * playerScale },
+                    0.75, 0.8
+                );
+
+                for (let i = 0; i < enemies.length; ) {
+                    const e = enemies[i];
+                    e.pos.y += e.speed * slowMoMult * enemySpeedMultiplier * deltaTime;
+
+                    // Nyaris tabrak = bonus + kombo
+                    if (!e.nearDone && invuln <= 0 && e.pos.y > playerPos.y) {
+                        e.nearDone = true;
+                        const gap = Math.abs(e.pos.x - playerPos.x) - (e.size.x * 0.8 + PLAYER_SIZE.x * playerScale * 0.75) / 2;
+                        if (gap > 0 && gap < 18) {
+                            combo = comboTimer > 0 ? Math.min(combo + 1, 5) : 1;
+                            comboTimer = 3.0;
+                            bonusScore += 3 * combo;
+                            floatTexts.push({
+                                pos: { x: playerPos.x, y: playerPos.y },
+                                text: "NYARIS! +" + (3 * combo),
+                                color: { r: 255, g: 240, b: 120, a: 255 },
+                                life: 0.9
+                            });
+                            audio.play("near", 70, 1.3 + 0.12 * combo);
+                        }
+                    }
+
+                    if (!e.dropped && e.pos.y > playerPos.y) {
+                        e.dropped = true;
+                        expOrbs.push({ pos: { x: e.pos.x, y: e.pos.y }, phase: rf(0, 6.28) });
+                    }
+
+                    if (invuln <= 0 && overlap(playerBox, hitbox(e.pos, e.size, 0.8, 0.85))) {
+                        createExplosion(e.pos, e.color, 15);
+                        if (hasShield) {
+                            hasShield = false;
+                            invuln = 1.0;
+                            audio.play("shield_break", 100);
+                            audio.play("glass", 70);
+                            screenShakeTimer = 0.25;
+                            enemies.splice(i, 1);
+                            continue;
+                        } else {
+                            createExplosion(playerPos, { r: 0, g: 180, b: 255, a: 255 }, 45);
+                            createExplosion(playerPos, { r: 255, g: 150, b: 30, a: 255 }, 25);
+                            screenShakeTimer = 0.5;
+                            playerAlive = false;
+                            audio.play("crash", 100);
+                            audio.play("debris" + ri(0, 2), 90);
+                            totalScore += stageScore;
+                            commitScore(totalScore);
+                            state = "GameOver";
+                            activePointerId = null;
+                            touchTarget = null;
+                            break;
+                        }
+                    }
+
+                    if (e.pos.y > H + e.size.y) enemies.splice(i, 1);
+                    else i++;
+                }
+
+                // 5. Power-Up Pickup
+                if (state === "Playing") {
+                    for (let i = 0; i < powerUps.length; ) {
+                        const p = powerUps[i];
+                        p.pos.y += p.speed * deltaTime;
+                        p.t += deltaTime;
+
+                        const dx = p.pos.x - playerPos.x;
+                        const dy = p.pos.y - playerPos.y;
+                        const reach = 18 + 20 * playerScale;
+                        if (dx * dx + dy * dy < reach * reach) {
+                            const c = p.type === "Shield" ? { r: 0, g: 220, b: 255, a: 255 }
+                                    : p.type === "SlowMo" ? { r: 80, g: 255, b: 80, a: 255 }
+                                    : { r: 255, g: 200, b: 40, a: 255 };
+                            createExplosion(p.pos, c, 20);
+                            let label = "";
+                            if (p.type === "Shield") {
+                                hasShield = true;
+                                label = "SHIELD!";
+                                audio.play("shield_get", 90);
+                            } else if (p.type === "SlowMo") {
+                                slowMoTimer = slowMoBaseDuration;
+                                label = "SLOW-MO!";
+                                audio.play("slowmo", 100);
+                            } else {
+                                const pts = 25 + currentStage * 5;
+                                bonusScore += pts;
+                                label = "+" + pts;
+                                audio.play("bonus", 80, 1.4);
+                            }
+                            floatTexts.push({ pos: { x: p.pos.x, y: p.pos.y }, text: label, color: c, life: 0.9 });
+                            powerUps.splice(i, 1);
+                        } else if (p.pos.y > H + 30) {
+                            powerUps.splice(i, 1);
+                        } else {
+                            i++;
+                        }
+                    }
+                }
+
+                // 6. EXP Orb
+                if (state === "Playing") {
+                    for (let i = 0; i < expOrbs.length; ) {
+                        const o = expOrbs[i];
+                        o.phase += deltaTime * 8;
+                        o.pos.y += 130 * deltaTime;
+
+                        const dx = playerPos.x - o.pos.x;
+                        const dy = playerPos.y - o.pos.y;
+                        const dist = Math.hypot(dx, dy);
+
+                        if (dist < magnetRadius && dist > 1) {
+                            o.pos.x += (dx / dist) * 450 * deltaTime;
+                            o.pos.y += (dy / dist) * 450 * deltaTime;
+                        }
+
+                        if (dist < 18 + 14 * playerScale) {
+                            createExplosion(o.pos, { r: 255, g: 220, b: 0, a: 255 }, 4);
+                            bonusScore += 5;
+                            audio.play("orb" + ri(0, 2), 55, rf(1.0, 1.25));
+                            let leveled = false;
+
+                            if (level < MAX_PLAYER_LEVEL) {
+                                currentExp += expMultiplier;
+                                if (currentExp >= expToNextLevel) {
+                                    currentExp -= expToNextLevel;
+                                    expToNextLevel *= 1.25;
+                                    level++;
+                                    if (level >= MAX_PLAYER_LEVEL) currentExp = 0;
+                                    rollUpgrades();
+                                    playerVel = { x: 0, y: 0 };
+                                    state = "LevelUp";
+                                    activePointerId = null;
+                                    touchTarget = null;
+                                    leveled = true;
+                                }
+                            }
+                            expOrbs.splice(i, 1);
+                            if (leveled) break;
+                        } else if (o.pos.y > H + 20) {
+                            expOrbs.splice(i, 1);
+                        } else {
+                            i++;
+                        }
+                    }
+                }
+
+                // 7. Cek Stage Selesai
+                stageScore = Math.floor(stageTime * 10) + bonusScore;
+                if (state === "Playing" && stageScore >= stageTargetScore) {
+                    totalScore += stageScore;
+                    commitScore(totalScore);
+                    playerVel = { x: 0, y: 0 };
+                    activePointerId = null;
+                    touchTarget = null;
+                    state = currentStage >= MAX_STAGE ? "Victory" : "StageCleared";
+                }
+            }
+
+            // Partikel, teks melayang, kombo, asap bangkai mobil
+            if (state !== "Paused") {
+                for (let i = 0; i < particles.length; ) {
+                    particles[i].life -= deltaTime;
+                    if (particles[i].life <= 0) particles.splice(i, 1);
+                    else {
+                        particles[i].pos.x += particles[i].vel.x * deltaTime;
+                        particles[i].pos.y += particles[i].vel.y * deltaTime;
+                        i++;
+                    }
+                }
+
+                comboTimer -= deltaTime;
+                for (let i = 0; i < floatTexts.length; ) {
+                    floatTexts[i].life -= deltaTime;
+                    floatTexts[i].pos.y -= 45 * deltaTime;
+                    if (floatTexts[i].life <= 0) floatTexts.splice(i, 1);
+                    else i++;
+                }
+
+                smokeTimer -= deltaTime;
+                if (state === "GameOver" && smokeTimer <= 0) {
+                    smokeTimer = 0.08;
+                    particles.push({
+                        pos: { x: playerPos.x, y: playerPos.y },
+                        vel: { x: rf(-25, 25), y: rf(-70, -30) },
+                        life: 1.4, maxLife: 1.4,
+                        size: rf(22, 40),
+                        color: { r: 70, g: 70, b: 75, a: 255 },
+                        smoke: true
+                    });
+                }
+
+                if (screenShakeTimer > 0) screenShakeTimer -= deltaTime;
+            }
+
+            // Audio mengikuti keadaan game
+            if (state !== prevState) {
+                if (state === "Playing" && prevState !== "Paused" && prevState !== "LevelUp") audio.play("start", 100);
+                else if (state === "GameOver") audio.play("death", 100);
+                else if (state === "LevelUp") audio.play("levelup", 100);
+                else if (state === "StageCleared" || state === "Victory") audio.play("clear", 100);
+                else audio.play("select", 70);
+                prevState = state;
+            }
+            if (menuSel !== prevSel) {
+                if (state === "LevelSelect") audio.play("move", 70, 1.3);
+                prevSel = menuSel;
+            }
+
+            const enginePitch = (0.8 + Math.abs(playerVel.y) / 900 + currentStage * 0.025 - playerVel.y / 2000) * (slowMoTimer > 0 ? 0.6 : 1.0);
+            audio.setEngine(state === "Playing", enginePitch);
+            audio.updateMusic(state === "Playing", state === "Paused", slowMoTimer > 0);
+        }
+
+        // ==========================================
+        // RENDER LOOP
+        // ==========================================
+        function render() {
+            uiButtons = [];
+
+            ctx.save();
+            ctx.fillStyle = "#000";
+            ctx.fillRect(0, 0, W, H);
+
+            // Screen Shake
+            if (screenShakeTimer > 0 && state !== "Paused") {
+                const k = Math.max(0, screenShakeTimer) / 0.5;
+                ctx.translate(rf(-10, 10) * k, rf(-10, 10) * k);
+            }
+
+            // Tema waktu: 1-5 siang (0), 6-10 senja (1), 11-15 malam (2)
+            const shownStage = state === "LevelSelect" ? menuSel + 1 : (state === "Menu" ? 1 : currentStage);
+            const theme = Math.min(2, Math.floor((shownStage - 1) / 5));
+
+            // Rumput & Aspal
+            drawTiled("grass", -20, ROAD_L + 20, roadOffset);
+            drawTiled("grass", ROAD_R, W - ROAD_R + 20, roadOffset);
+            drawTiled("asphalt", ROAD_L, ROAD_R - ROAD_L, roadOffset);
+
+            // Trotoar merah-putih, garis tepi, jejak ban, garis lajur
+            {
+                const off = ((roadOffset % 80) + 80) % 80;
+                for (let k = -2; k < 9; k++) {
+                    const y = k * 80 + off;
+                    for (const x of [ROAD_L - 6, ROAD_R + 6]) {
+                        drawRect(x, y + 20, 12, 40, { r: 215, g: 45, b: 45, a: 255 });
+                        drawRect(x, y + 60, 12, 40, { r: 238, g: 238, b: 238, a: 255 });
+                    }
+                }
+                drawRect(ROAD_L + 10, H / 2, 4, H + 40, { r: 230, g: 230, b: 230, a: 220 });
+                drawRect(ROAD_R - 10, H / 2, 4, H + 40, { r: 230, g: 230, b: 230, a: 220 });
+
+                const laneW = (ROAD_R - ROAD_L) / LANES;
+                for (let lane = 0; lane < LANES; lane++) {
+                    for (let sx = -1; sx <= 1; sx += 2) {
+                        drawRect(ROAD_L + laneW * (lane + 0.5) + sx * 15, H / 2, 9, H + 40, { r: 0, g: 0, b: 0, a: 28 });
+                    }
+                }
+                for (let lane = 1; lane < LANES; lane++) {
+                    const x = ROAD_L + laneW * lane;
+                    const lc = (LANES % 2 === 0 && lane === LANES / 2)
+                        ? { r: 255, g: 205, b: 40, a: 255 }
+                        : { r: 225, g: 225, b: 225, a: 210 };
+                    for (let k = -2; k < 9; k++) {
+                        drawRect(x, k * 80 + off + 20, 5, 40, lc);
+                    }
+                }
+            }
+
+            // Scenery
+            for (const s of scenery) drawScenery(s);
+
+            // Lampu jalan (staggered 160px)
+            const lampOff = ((roadOffset % 320) + 320) % 320;
+            for (let k = -1; k < 3; k++) {
+                drawLamp(ROAD_L - 24, k * 320 + lampOff, 0);
+                drawLamp(ROAD_R + 24, k * 320 + lampOff + 160, 180);
+            }
+
+            // Pencahayaan tema (Senja / Malam) pakai multiply
+            if (theme > 0) {
+                ctx.save();
+                ctx.globalCompositeOperation = "multiply";
+                ctx.fillStyle = theme === 1 ? "rgb(255, 185, 145)" : "rgb(95, 110, 175)";
+                ctx.fillRect(-20, -20, W + 40, H + 40);
+                ctx.restore();
+
+                const lc = { r: 255, g: 205, b: 110, a: theme === 2 ? 190 : 90 };
+                for (let k = -1; k < 3; k++) {
+                    drawGlow(ROAD_L - 6, k * 320 + lampOff, 95, lc);
+                    drawGlow(ROAD_R + 6, k * 320 + lampOff + 160, 95, lc);
+                }
+            }
+
+            // ---------- MENU ----------
+            if (state === "Menu") {
+                const bob = Math.sin(globalTime * 3) * 3;
+                const cx = W / 2 + Math.sin(globalTime * 1.3) * 40;
+                const cy = 505 + bob;
+                drawGlow(cx, cy, 90, { r: 0, g: 120, b: 255, a: 120 });
+                drawCar("player", { x: cx, y: cy }, 120, true, 1, Math.cos(globalTime * 1.3) * 5, { r: 0, g: 160, b: 255, a: 255 }, "Sports", 64);
+
+                ctx.restore(); // Akhiri shake sebelum UI
+
+                ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
+                ctx.fillRect(0, 0, W, H);
+
+                drawText("DODGE CAR", W / 2, 65, 72, { r: 255, g: 255, b: 255, a: 255 }, true, true);
+                const flick = 200 + 55 * Math.sin(globalTime * 8);
+                drawGlow(W / 2, 175, 150, { r: 255, g: 90, b: 0, a: 90 });
+                drawText("OVERDRIVE", W / 2, 145, 48, { r: 255, g: flick * 0.55, b: 20, a: 255 }, true, true);
+
+                if (globalTime % 1.2 < 0.8) {
+                    drawText("Tekan SPACE / ENTER - Pilih Level", W / 2, 245, 25, { r: 255, g: 255, b: 0, a: 255 }, true, true);
+                }
+
+                drawLines(
+                    "Gerak: Panah / WASD  |  HP: Geser Layar\nPause: P atau ESC     Suara on/off: M\nTap layar untuk Pilih Level",
+                    W / 2, 295, 18, { r: 230, g: 230, b: 230, a: 255 }, false, 26
+                );
+                drawText("Rekor: " + highScore, W / 2, 392, 20, { r: 255, g: 215, b: 0, a: 255 }, true, true);
+
+                // Tombol Mute di pojok kanan atas Menu
+                const muteRect = drawButton(
+                    W - 58, 12, 46, 36,
+                    audio.muted ? "🔇" : "🔊",
+                    { r: 15, g: 20, b: 35, a: 200 },
+                    { r: 160, g: 190, b: 220, a: 180 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    18
+                );
+                uiButtons.push({ rect: muteRect, action: () => audio.toggleMute() });
+                return;
+            }
+
+            // ---------- LEVEL SELECT ----------
+            if (state === "LevelSelect") {
+                ctx.restore();
+                ctx.fillStyle = "rgba(0, 0, 0, 0.59)";
+                ctx.fillRect(0, 0, W, H);
+
+                drawText("PILIH LEVEL", W / 2, 32, 48, { r: 255, g: 255, b: 255, a: 255 }, true, true);
+                drawText("Makin tinggi level: jalan makin lebar, kendaraan & item makin banyak", W / 2, 95, 14, { r: 200, g: 220, b: 255, a: 255 }, false, true);
+
+                // Tombol Kembali di kiri atas
+                const backBtn = drawButton(
+                    16, 16, 110, 36,
+                    "← KEMBALI",
+                    { r: 25, g: 35, b: 55, a: 220 },
+                    { r: 120, g: 180, b: 230, a: 200 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    14
+                );
+                uiButtons.push({ rect: backBtn, action: () => { state = "Menu"; } });
+
+                for (let i = 0; i < MAX_STAGE; i++) {
+                    const r = cardRect(i);
+                    const sel = i === menuSel;
+                    const ratio = i / (MAX_STAGE - 1);
+
+                    if (sel) drawGlow(r.x + r.w / 2, r.y + r.h / 2, 95, { r: 255, g: 180, b: 0, a: 110 });
+
+                    ctx.save();
+                    ctx.fillStyle = sel ? "rgba(40, 70, 120, 0.96)" : "rgba(20, 25, 40, 0.88)";
+                    ctx.strokeStyle = sel ? "rgb(255, 215, 0)" : "rgb(0, 160, 220)";
+                    ctx.lineWidth = sel ? 4 : 2;
+                    ctx.beginPath();
+                    ctx.roundRect(r.x, r.y, r.w, r.h, 8);
+                    ctx.fill();
+                    ctx.stroke();
+                    ctx.restore();
+
+                    drawText(String(i + 1), r.x + r.w / 2, r.y + 12, 40, sel ? { r: 255, g: 255, b: 0, a: 255 } : { r: 255, g: 255, b: 255, a: 255 }, true, true);
+                    drawBar(
+                        r.x + 15, r.y + 74, r.w - 30, 8, (i + 1) / 15,
+                        { r: 60 + 195 * ratio, g: 230 - 170 * ratio, b: 60, a: 255 }
+                    );
+
+                    const lvlIdx = i;
+                    uiButtons.push({
+                        rect: r,
+                        action: () => {
+                            menuSel = lvlIdx;
+                            resetFullGame(lvlIdx + 1);
+                            state = "Playing";
+                        }
+                    });
+                }
+
+                // Info detail level terpilih
+                const n = menuSel + 1;
+                const width = 380 + (n - 1) * 20;
+                const lanes = Math.max(3, Math.round(width / 120));
+                const interval = Math.max(0.2, 0.95 - (n - 1) * 0.05);
+                const avgBatch = 1 + (n >= 5 ? (25 + n * 2) / 100 : 0) + (n >= 10 ? (20 + (n - 10) * 5) / 100 : 0);
+                const carsPerSec = avgBatch / interval;
+                const itemInt = 8 - (n - 1) * 0.35;
+                const items = 1 + (n >= 6 ? 1 : 0) + (n >= 11 ? 1 : 0);
+                const fmt1 = (v) => v.toFixed(1);
+
+                drawText(
+                    `LEVEL ${n}   |   Jalan: ${width} px (${lanes} lajur)   |   Kecepatan lawan: x${fmt1(1 + (n - 1) * 0.06)}`,
+                    W / 2, 468, 15, { r: 255, g: 255, b: 255, a: 255 }, true, true
+                );
+                drawText(
+                    `Kendaraan: ~${fmt1(carsPerSec)} per detik   |   Item: ${items} tiap ~${fmt1(itemInt)} detik   |   Target skor: ${300 + n * 100}`,
+                    W / 2, 498, 15, { r: 255, g: 215, b: 0, a: 255 }, false, true
+                );
+                drawText(
+                    "Panah / WASD / Mouse: pilih     ENTER / SPACE / Tap: mulai     ESC: kembali",
+                    W / 2, 550, 13, { r: 210, g: 210, b: 210, a: 255 }, false, true
+                );
+                return;
+            }
+
+            // ---------- GAMEPLAY WORLD ----------
+            // Orb & Power-Up
+            for (const o of expOrbs) drawOrb(o);
+            for (const p of powerUps) drawPowerUp(p);
+
+            // Musuh
+            for (const e of enemies) {
+                const front = e.pos.y + e.size.y / 2;
+                if (theme > 0) {
+                    drawHeadlight(e.pos.x, front + 55, e.size.x * 2, 120, theme === 2 ? 0.78 : 0.35, 180);
+                }
+                const style = e.type === "Fast" ? "Sports" : (e.type === "Heavy" ? "Truck" : "Sedan");
+                drawCar(ENEMY_TEX[e.skin], e.pos, e.size.y, false, 1, 0, e.color, style, e.size.x);
+                if (theme > 0) {
+                    drawGlow(e.pos.x - e.size.x * 0.24, e.pos.y - e.size.y / 2, 11, { r: 255, g: 30, b: 30, a: 190 });
+                    drawGlow(e.pos.x + e.size.x * 0.24, e.pos.y - e.size.y / 2, 11, { r: 255, g: 30, b: 30, a: 190 });
+                }
+            }
+
+            // Player
+            if (playerAlive) {
+                const ph = PLAYER_SIZE.y * playerScale;
+                const pw = PLAYER_SIZE.x * playerScale;
+                drawHeadlight(playerPos.x, playerPos.y - ph / 2 - 90, pw * 3, 190, theme === 2 ? 0.9 : 0.35, 0);
+
+                let alpha = 1;
+                if (invuln > 0) alpha = (Math.floor(invuln * 15) % 2 === 0) ? 0.43 : 1;
+                drawCar("player", playerPos, ph, true, alpha, playerVel.x / 30, { r: 0, g: 160, b: 255, a: 255 }, "Sports", pw);
+                drawGlow(playerPos.x, playerPos.y + ph / 2 + 6, 16 * playerScale + rf(0, 4), { r: 255, g: 130, b: 30, a: 200 });
+
+                if (hasShield) {
+                    const pulse = 1 + 0.06 * Math.sin(globalTime * 8);
+                    const rad = 46 * playerScale * pulse + 4;
+                    drawGlow(playerPos.x, playerPos.y, rad * 1.5, { r: 0, g: 180, b: 255, a: 120 });
+                    drawCircle(playerPos.x, playerPos.y, rad, { r: 0, g: 220, b: 255, a: 30 }, { r: 120, g: 255, b: 255, a: 210 }, 2.5);
+                }
+            } else {
+                drawCar("player", playerPos, PLAYER_SIZE.y * playerScale, true, 0.75, 25, { r: 75, g: 65, b: 65, a: 255 }, "Sports", PLAYER_SIZE.x * playerScale);
+            }
+
+            // Partikel (asap biasa, percikan bercahaya)
+            for (const p of particles) {
+                const a = clamp(p.life / p.maxLife, 0, 1);
+                if (p.smoke) {
+                    const sz = p.size * (2 - a);
+                    if (!drawSprite("smoke", p.pos.x, p.pos.y, sz, sz, a * 0.75)) {
+                        drawCircle(p.pos.x, p.pos.y, sz * 0.45, { r: p.color.r, g: p.color.g, b: p.color.b, a: a * 180 });
+                    }
+                } else {
+                    drawGlow(p.pos.x, p.pos.y, p.size * 1.6, { r: p.color.r, g: p.color.g, b: p.color.b, a: a * 255 });
+                }
+            }
+
+            // Garis kecepatan (Stage >= 4)
+            if (state === "Playing" && currentStage >= 4) {
+                for (let i = 0; i < 14; i++) {
+                    const x = ((i * 157) % (ROAD_R - ROAD_L - 30)) + ROAD_L + 15;
+                    const y = ((i * 283 + roadOffset * 1.6) % (H + 120)) - 60;
+                    drawRect(x, y, 1.5, 30 + currentStage * 2, { r: 255, g: 255, b: 255, a: 45 });
+                }
+            }
+
+            // Teks melayang ("NYARIS!", "SHIELD!", "+30")
+            for (const f of floatTexts) {
+                const a = clamp(f.life / 0.9, 0, 1) * 255;
+                drawText(f.text, f.pos.x, f.pos.y - 30, 18, { r: f.color.r, g: f.color.g, b: f.color.b, a }, true, true);
+            }
+
+            drawVignette();
+
+            // Slow-mo tint
+            if (slowMoTimer > 0) {
+                ctx.fillStyle = "rgba(60, 255, 100, 0.09)";
+                ctx.fillRect(0, 0, W, H);
+            }
+
+            ctx.restore(); // Akhiri screen shake sebelum HUD & Overlay
+
+            // ---------- HUD ----------
+            drawPanel(10, 10, 300, 56, { r: 10, g: 14, b: 30, a: 195 }, { r: 0, g: 190, b: 255, a: 190 });
+            const pwrText = level >= MAX_PLAYER_LEVEL ? "MAX" : `${level}/${MAX_PLAYER_LEVEL}`;
+            drawText(`LEVEL ${currentStage}/${MAX_STAGE}    POWER ${pwrText}`, 18, 13, 18, { r: 255, g: 255, b: 255, a: 255 }, true);
+            drawText(`Skor: ${stageScore} / ${stageTargetScore}`, 18, 38, 16, { r: 220, g: 220, b: 220, a: 255 });
+            drawBar(10, 72, 300, 8, stageScore / stageTargetScore, { r: 255, g: 140, b: 20, a: 255 });
+
+            drawPanel(W - 220, 10, 210, 56, { r: 10, g: 14, b: 30, a: 195 }, { r: 255, g: 200, b: 40, a: 190 });
+            drawText("Total: " + totalScore, W - 212, 13, 18, { r: 255, g: 255, b: 255, a: 255 }, true);
+            drawText("Rekor: " + highScore, W - 212, 38, 16, { r: 255, g: 215, b: 0, a: 255 });
+            const expRatio = level >= MAX_PLAYER_LEVEL ? 1 : currentExp / expToNextLevel;
+            drawBar(W - 220, 72, 210, 8, expRatio, { r: 255, g: 215, b: 0, a: 255 });
+
+            // Tombol Pause & Mute di tengah atas HUD
+            if (state === "Playing") {
+                const pauseRect = drawButton(
+                    W / 2 - 48, 12, 44, 34,
+                    "||",
+                    { r: 15, g: 20, b: 35, a: 195 },
+                    { r: 255, g: 255, b: 255, a: 150 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    16
+                );
+                uiButtons.push({
+                    rect: pauseRect,
+                    action: () => {
+                        state = "Paused";
+                        playerVel = { x: 0, y: 0 };
+                        activePointerId = null;
+                        touchTarget = null;
+                    }
+                });
+
+                const muteRect = drawButton(
+                    W / 2 + 4, 12, 44, 34,
+                    audio.muted ? "🔇" : "🔊",
+                    { r: 15, g: 20, b: 35, a: 195 },
+                    { r: 255, g: 255, b: 255, a: 150 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    16
+                );
+                uiButtons.push({ rect: muteRect, action: () => audio.toggleMute() });
+            }
+
+            // Status Power-Up kiri bawah
+            let sy = H - 30;
+            if (hasShield) {
+                drawCircle(28, sy, 11, { r: 20, g: 20, b: 35, a: 255 }, { r: 0, g: 220, b: 255, a: 255 }, 3);
+                drawText("SHIELD", 48, sy - 9, 16, { r: 0, g: 255, b: 255, a: 255 }, true);
+                sy -= 30;
+            }
+            if (slowMoTimer > 0) {
+                drawCircle(28, sy, 11, { r: 20, g: 20, b: 35, a: 255 }, { r: 80, g: 255, b: 80, a: 255 }, 3);
+                drawText("SLOW-MO", 48, sy - 9, 16, { r: 120, g: 255, b: 120, a: 255 }, true);
+                drawBar(135, sy - 4, 90, 8, slowMoTimer / slowMoBaseDuration, { r: 80, g: 255, b: 80, a: 255 });
+            }
+
+            // Indikator Power Up
+            if (state === "Playing" && levelUpIndicatorTimer > 0) {
+                const a = clamp((levelUpIndicatorTimer / 2.5) * 255, 0, 255);
+                drawText("POWER UP! STAT MENINGKAT!", W / 2, 100, 24, { r: 0, g: 255, b: 255, a }, true, true);
+            }
+
+            // ---------- OVERLAYS ----------
+            if (state === "Paused") {
+                ctx.fillStyle = "rgba(0, 0, 0, 0.67)";
+                ctx.fillRect(0, 0, W, H);
+                drawText("PAUSE", W / 2, 175, 56, { r: 255, g: 255, b: 255, a: 255 }, true, true);
+
+                const resumeBtn = drawButton(
+                    W / 2 - 140, 265, 280, 48,
+                    "[ SPACE ]  LANJUT",
+                    { r: 30, g: 140, b: 70, a: 235 },
+                    { r: 120, g: 255, b: 160, a: 255 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    20
+                );
+                uiButtons.push({ rect: resumeBtn, action: () => { state = "Playing"; } });
+
+                const lvlBtn = drawButton(
+                    W / 2 - 140, 328, 280, 48,
+                    "[ Q ]  PILIH LEVEL",
+                    { r: 45, g: 65, b: 105, a: 235 },
+                    { r: 140, g: 200, b: 255, a: 255 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    18
+                );
+                uiButtons.push({
+                    rect: lvlBtn,
+                    action: () => {
+                        menuSel = currentStage - 1;
+                        applyRoad(currentStage);
+                        state = "LevelSelect";
+                    }
+                });
+            }
+
+            if (state === "LevelUp") {
+                ctx.fillStyle = "rgba(0, 0, 0, 0.78)";
+                ctx.fillRect(0, 0, W, H);
+                drawText(`POWER UP!  (${level}/${MAX_PLAYER_LEVEL})`, W / 2, 85, 36, { r: 0, g: 255, b: 255, a: 255 }, true, true);
+                drawText("Pilih 1 upgrade (tekan 1, 2, 3 atau Tap kartu)", W / 2, 140, 19, { r: 255, g: 255, b: 255, a: 255 }, false, true);
+
+                for (let i = 0; i < 3 && i < currentLevelUpOptions.length; i++) {
+                    const x = 50 + i * 240;
+                    const y = 200;
+                    const cw = 220, ch = 230;
+                    const card = { x, y, w: cw, h: ch };
+                    const isHover = inRect(hoverPos, card);
+
+                    drawPanel(
+                        x, y, cw, ch,
+                        isHover ? { r: 40, g: 52, b: 85, a: 245 } : { r: 25, g: 30, b: 55, a: 240 },
+                        isHover ? { r: 255, g: 230, b: 60, a: 255 } : { r: 0, g: 200, b: 255, a: 255 },
+                        16
+                    );
+                    drawText(`[ ${i + 1} ]`, x + 110, y + 18, 30, { r: 255, g: 255, b: 0, a: 255 }, true, true);
+                    drawText(currentLevelUpOptions[i].title, x + 110, y + 76, 17, { r: 0, g: 255, b: 255, a: 255 }, true, true);
+                    drawLines(currentLevelUpOptions[i].desc, x + 110, y + 122, 14, { r: 255, g: 255, b: 255, a: 255 }, false, 26);
+
+                    const idx = i;
+                    uiButtons.push({ rect: card, action: () => selectUpgrade(idx) });
+                }
+            }
+
+            if (state === "StageCleared") {
+                ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+                ctx.fillRect(0, 0, W, H);
+                drawText(`LEVEL ${currentStage} SELESAI!`, W / 2, 165, 48, { r: 255, g: 215, b: 0, a: 255 }, true, true);
+                drawText("Total Skor: " + totalScore, W / 2, 240, 26, { r: 255, g: 255, b: 255, a: 255 }, false, true);
+                drawText(`Bersiaplah untuk Level ${currentStage + 1}`, W / 2, 286, 24, { r: 255, g: 255, b: 255, a: 255 }, false, true);
+
+                const nextBtn = drawButton(
+                    W / 2 - 140, 350, 280, 50,
+                    "[ SPACE ]  LANJUT",
+                    { r: 220, g: 140, b: 15, a: 240 },
+                    { r: 255, g: 230, b: 90, a: 255 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    20
+                );
+                uiButtons.push({ rect: nextBtn, action: () => { initStage(currentStage + 1); state = "Playing"; } });
+
+                const selBtn = drawButton(
+                    W / 2 - 140, 415, 280, 46,
+                    "[ L ]  PILIH LEVEL",
+                    { r: 45, g: 60, b: 90, a: 235 },
+                    { r: 150, g: 195, b: 240, a: 255 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    18
+                );
+                uiButtons.push({
+                    rect: selBtn,
+                    action: () => {
+                        menuSel = Math.min(MAX_STAGE - 1, currentStage);
+                        applyRoad(menuSel + 1);
+                        state = "LevelSelect";
+                    }
+                });
+            }
+
+            if (state === "Victory") {
+                ctx.fillStyle = "rgba(0, 50, 0, 0.86)";
+                ctx.fillRect(0, 0, W, H);
+                drawText("VICTORY!", W / 2, 135, 64, { r: 120, g: 255, b: 120, a: 255 }, true, true);
+                drawText("Semua level berhasil ditaklukkan", W / 2, 220, 24, { r: 255, g: 255, b: 255, a: 255 }, false, true);
+                drawText("Total Skor: " + totalScore, W / 2, 270, 30, { r: 255, g: 215, b: 0, a: 255 }, true, true);
+                drawText("Rekor: " + highScore, W / 2, 315, 22, { r: 255, g: 255, b: 255, a: 255 }, false, true);
+
+                const vBtn = drawButton(
+                    W / 2 - 150, 385, 300, 50,
+                    "[ R / ENTER ]  MENU UTAMA",
+                    { r: 30, g: 140, b: 60, a: 240 },
+                    { r: 140, g: 255, b: 160, a: 255 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    19
+                );
+                uiButtons.push({ rect: vBtn, action: () => { resetFullGame(1); state = "Menu"; } });
+            }
+
+            if (state === "GameOver") {
+                ctx.fillStyle = "rgba(60, 0, 0, 0.78)";
+                ctx.fillRect(0, 0, W, H);
+                drawText("GAME OVER", W / 2, 115, 64, { r: 255, g: 80, b: 80, a: 255 }, true, true);
+                drawText("Gagal di Level " + currentStage, W / 2, 198, 26, { r: 255, g: 255, b: 255, a: 255 }, false, true);
+                drawText("Total Skor: " + totalScore, W / 2, 240, 30, { r: 255, g: 215, b: 0, a: 255 }, true, true);
+                drawText("Rekor: " + highScore, W / 2, 282, 22, { r: 255, g: 255, b: 255, a: 255 }, false, true);
+
+                const retryBtn = drawButton(
+                    W / 2 - 140, 332, 280, 46,
+                    "[ R ]  ULANGI LEVEL",
+                    { r: 210, g: 70, b: 30, a: 240 },
+                    { r: 255, g: 180, b: 100, a: 255 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    18
+                );
+                uiButtons.push({ rect: retryBtn, action: () => { resetFullGame(currentStage); state = "Playing"; } });
+
+                const lvlBtn = drawButton(
+                    W / 2 - 140, 390, 280, 46,
+                    "[ L ]  PILIH LEVEL",
+                    { r: 45, g: 70, b: 115, a: 235 },
+                    { r: 140, g: 200, b: 255, a: 255 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    18
+                );
+                uiButtons.push({
+                    rect: lvlBtn,
+                    action: () => {
+                        menuSel = currentStage - 1;
+                        applyRoad(currentStage);
+                        state = "LevelSelect";
+                    }
+                });
+
+                const menuBtn = drawButton(
+                    W / 2 - 140, 448, 280, 46,
+                    "[ M ]  MENU UTAMA",
+                    { r: 50, g: 55, b: 70, a: 235 },
+                    { r: 180, g: 190, b: 210, a: 255 },
+                    { r: 255, g: 255, b: 255, a: 255 },
+                    18
+                );
+                uiButtons.push({ rect: menuBtn, action: () => { resetFullGame(1); state = "Menu"; } });
+            }
+        }
+
+        // ==========================================
+        // MAIN ANIMATION LOOP
+        // ==========================================
+        let lastTime = 0;
+        function gameLoop(timestamp) {
+            if (!lastTime) lastTime = timestamp;
+            const dt = Math.min((timestamp - lastTime) / 1000, 0.05);
+            lastTime = timestamp;
+
+            update(dt);
+            render();
+            requestAnimationFrame(gameLoop);
+        }
+
+        window.onload = function () {
+            resetFullGame(1);
+            resizeCanvas();
+            requestAnimationFrame(gameLoop);
+        };
+    })();
+    </script>
+</body>
+</html>
